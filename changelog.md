@@ -1,5 +1,32 @@
 # Release Notes
 
+### Feature: `securenv --update`
+
+- **`securenv --update [tag|--check]`**: new. The binary replaces itself with the latest (or given, also older) release. `--check` only says whether there is something newer.
+- **All or nothing**: the new binary is downloaded next to the installed one, verified against `SHA256SUMS.txt` of the release, executed (it has to report the expected version) and only then renamed over the installed file. If the installed binary doesn't work afterwards the previous one is put back. No temporary files are left.
+- **No new dependencies**: `curl` / `wget` and `sha256sum` / `shasum` are started as subprocesses. Latest tag is read from the redirect of `/releases/latest` (no API, no token).
+- **`SECURENV_CONFIRM=false`** skips the confirmation (required without a terminal). **`SECURENV_RELEASES`** (URL or local directory) replaces the place releases are taken from.
+- **Local build refuses**: a binary of version `dev` can't update itself.
+- **Build**: `build.rs` rebuilds when `SECURENV_VERSION` changes. New `Cross.toml` passes `SECURENV_VERSION` into the `cross` container (linux-arm64). In CI the version is the tag only for tag builds, `dev` otherwise (before: branch name).
+- **Only releases containing this feature can update themselves**: older binaries have to be replaced by hand once.
+- **Test Suite**: added `test014` (end-to-end against local releases directory: `--check`, no terminal, answer no, broken checksum, binary of other version, not existing tag, update, up to date, downgrade, `dev` build).
+
+### Security: Deterministic Encryption, Payload Format v3
+
+- **Problem**: every `encrypt` produced a different string for the same value, so unchanged secrets looked changed in every git diff, which was misleading and generated mistakes.
+- **Why it was different**: format v2 generated two random things per value on every run and stored them in the payload: 16-byte Argon2id salt and 12-byte AES-GCM nonce (`0x02 || salt || nonce || ciphertext+tag`).
+- **Salt is now derived, not random**: `SHA-256("securenv:v3:salt:" + variable name)`, first 16 bytes. Every variable name still gets its own key, nothing has to be stored.
+- **Nonce is now fixed** (12 zero bytes), not stored.
+- **Cipher changed from AES-256-GCM to AES-256-GCM-SIV** (RFC 8452, crate `aes-gcm-siv`). This is what makes the fixed nonce safe: plain AES-GCM with a repeated nonce leaks the authentication key and XOR of plaintexts, AES-GCM-SIV is nonce-misuse resistant and reveals only whether two plaintexts are equal. Do not change it back to AES-GCM.
+- **New payload**: `0x03 || ciphertext+tag` (base64). Shorter than v2, no salt and no nonce inside.
+- **Result**: encrypted string depends only on password + variable name + value, and changes only when one of them changes. `##` comments work the same, with `##` in place of the variable name.
+- **Unchanged**: value is still bound to its variable name (moving it under another name makes decrypt fail), the same plaintext under two variable names gives two different strings.
+- **Breaking**: files encrypted by this version cannot be decrypted by older binaries. Files encrypted by older versions (v2, v1, legacy v0) still decrypt; the next `encrypt` rewrites all values to v3 (one big diff, once).
+- **Trade-off**: an observer of two versions of the file can see *that* a value did not change. Salt is predictable from the variable name, so guesses for common names can be precomputed and reused across securenv users; it matters only with a weak password. Security equals the strength of the password: use a long random one.
+- **Dependencies**: added `aes-gcm-siv`, removed `rand` (no randomness is used anymore).
+- **Test Suite**: every test which encrypts now compares the whole encrypted file with a committed snapshot (`.env.expected`, helper `test/assert_expected.sh`, regenerate with `UPDATE_EXPECTED=1 /bin/bash test.sh`). Added `test013` (same input twice gives identical output, changing one value changes one line, same value under two names differs, other password differs).
+- **README**: new sections `Update` and `Dockerfile`.
+
 ### Security: Payload Format v2, Verbatim Values, Multi-line Values
 
 - **Breaking**: files encrypted by this version (payload version byte `0x02`) cannot be decrypted by older binaries. Files encrypted by older versions (v1 Argon2id, legacy v0 SHA-256) still decrypt.

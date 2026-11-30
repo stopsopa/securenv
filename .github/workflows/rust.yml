@@ -62,8 +62,12 @@ jobs:
 
       - name: Build binary
         run: |
-          if [ -n "${{ github.ref_name }}" ]; then
+          # version = pushed tag (securenv --update compares it with tags of releases),
+          # every other build is "dev"
+          if [ "${{ github.ref_type }}" = "tag" ]; then
             export SECURENV_VERSION="${{ github.ref_name }}"
+          else
+            export SECURENV_VERSION="dev"
           fi
           if [ "${{ matrix.use_cross }}" = "true" ]; then
             cross build --release --target ${{ matrix.target }}

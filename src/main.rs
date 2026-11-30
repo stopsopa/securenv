@@ -18,6 +18,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod update;
+
 // ---------------------------------------------------------------------------
 // Crypto helpers
 // ---------------------------------------------------------------------------
@@ -757,7 +759,13 @@ fn help_long_about(color: bool) -> String {
             "preserving comments, whitespace, and formatting.\n\n",
             "Usage:\n",
             "  securenv encrypt <source> [target] [OPTIONS]\n",
-            "  securenv decrypt <source> [target] [OPTIONS]\n\n",
+            "  securenv decrypt <source> [target] [OPTIONS]\n",
+            "  securenv --update            update to the latest release\n",
+            "  securenv --update <tag>      install the given release (also an older one), e.g. v1.2.0\n",
+            "  securenv --update --check    only say whether there is something newer\n\n",
+            "Env vars of --update:\n",
+            "  SECURENV_CONFIRM=false       don't ask for confirmation\n",
+            "  SECURENV_RELEASES=<source>   url or local directory with releases (default: github)\n\n",
             "Options:\n",
             "  --mask <VAR>          name of env var (in file or process env) holding regex mask\n",
             "  --password-env <VAR>  name of env var holding the password {red}(recommended){reset}\n",
@@ -820,6 +828,15 @@ enum Commands {
 // ---------------------------------------------------------------------------
 
 fn run() -> Result<(), String> {
+    /*
+     * `securenv --update [--check | <tag>]` is handled before clap: it is not
+     * a subcommand and clap would demand one (encrypt / decrypt).
+     */
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.first().map(String::as_str) == Some("--update") {
+        return update::run(&raw_args[1..]);
+    }
+
     // color only when help is printed to interactive terminal (and NO_COLOR is not set)
     let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let recommendation = help_recommendation(color);

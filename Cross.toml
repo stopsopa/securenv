@@ -1,0 +1,5 @@
+# `cross` builds inside a container, env vars don't reach it by themselves.
+# SECURENV_VERSION (the pushed tag) is baked into the binary by build.rs and
+# `securenv --update` depends on it.
+[build.env]
+passthrough = ["SECURENV_VERSION"]

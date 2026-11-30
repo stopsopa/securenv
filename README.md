@@ -34,6 +34,23 @@ docker run --rm \
 
 ```
 
+## Update
+
+The binary can replace itself with a release from GitHub (needs `curl` or `wget`, and `sha256sum` or `shasum`):
+
+```sh
+securenv --update            # update to the latest release
+securenv --update v1.2.0     # install the given release (also an older one)
+securenv --update --check    # only say whether there is something newer, change nothing
+```
+
+- All or nothing: the new binary is downloaded next to the installed one, its sha256 is checked against `SHA256SUMS.txt` of the release, it is executed and has to report the expected version. Only then the installed file is replaced (and restored on failure).
+- The checksum comes from the same release as the binary: it protects against a broken download, not against someone who controls the release.
+- `SECURENV_CONFIRM=false` skips the confirmation question (required when there is no terminal).
+- `SECURENV_RELEASES=<url or local directory>` replaces the place releases come from (mirror, tests).
+- If the binary lives in a directory you can't write to (e.g. `/usr/local/bin`), run it with `sudo`.
+- Only releases published after this feature was added can update themselves. Older binaries have to be replaced by hand once.
+
 ## Dockerfile
 
 Download the binary in a throwaway stage and copy only the binary into the final image:
