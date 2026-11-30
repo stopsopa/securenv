@@ -3,3 +3,6 @@
 **/.env.dec
 **/.env.*
 !**/.env.tmp
+# snapshots of exact expected encrypted output (see test/assert_expected.sh) - must be committed
+!**/.env.expected
+!**/.env.*.expected

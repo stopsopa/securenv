@@ -23,6 +23,14 @@ if [[ "${OUT}" != *"APP_TOKEN=\"securenv:"* ]]; then
   exit 1
 fi
 
+# encryption is deterministic - whole stdout must match the snapshot exactly
+# ($(...) strips trailing newlines, so exactly one is added back)
+printf '%s\n' "${OUT}" > "${DIR}/.env.stdout"
+source "${ROOT}/test/assert_expected.sh"
+if ! assert_expected "${DIR}/.env.stdout" "${DIR}/.env.stdout.expected"; then
+  exit 1
+fi
+
 CMD_CONFLICT="./bin/${ARCH_DIR}/securenv encrypt test/test007/.env.tmp test/test007/.env --mask ENCODEMASK --password \"pwd\" --stdout"
 ERR_OUT=$(cd "${ROOT}" && eval "${CMD_CONFLICT}" 2>&1)
 STATUS_CONFLICT=$?

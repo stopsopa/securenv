@@ -30,6 +30,12 @@ if [[ ! -f "${DIR}/.env" ]]; then
   exit 1
 fi
 
+# encryption is deterministic - whole encrypted file must match the snapshot exactly
+source "${ROOT}/test/assert_expected.sh"
+if ! assert_expected "${DIR}/.env" "${DIR}/.env.expected"; then
+  exit 1
+fi
+
 # SECRET_ vars must be encrypted
 if ! grep -q 'SECRET_TOKEN="securenv:' "${DIR}/.env"; then
   echo "${0} error: SECRET_TOKEN was not encrypted"

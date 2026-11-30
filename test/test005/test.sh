@@ -27,6 +27,12 @@ if [[ "${STATUS_DEC}" -ne 0 ]]; then
   exit 1
 fi
 
+# encryption is deterministic - whole encrypted file must match the snapshot exactly
+source "${ROOT}/test/assert_expected.sh"
+if ! assert_expected "${DIR}/.env" "${DIR}/.env.expected"; then
+  exit 1
+fi
+
 # Compare raw content of .env.tmp and .env.dec directly
 ORIG_LINE=$(grep '^API_SECRET=' "${DIR}/.env.tmp")
 DEC_LINE=$(grep '^API_SECRET=' "${DIR}/.env.dec")

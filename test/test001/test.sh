@@ -23,6 +23,12 @@ if [[ ! -f "${DIR}/.env" ]]; then
   exit 1
 fi
 
+# encryption is deterministic - whole encrypted file must match the snapshot exactly
+source "${ROOT}/test/assert_expected.sh"
+if ! assert_expected "${DIR}/.env" "${DIR}/.env.expected"; then
+  exit 1
+fi
+
 if ! grep -q "# Database configuration" "${DIR}/.env"; then
   echo "${0} error: comment line '# Database configuration' was lost"
   exit 1

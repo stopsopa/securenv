@@ -54,6 +54,12 @@ if [[ "${STATUS_VALID_DEC}" -ne 0 ]]; then
   exit 1
 fi
 
+# encryption is deterministic - whole encrypted file must match the snapshot exactly
+source "${ROOT}/test/assert_expected.sh"
+if ! assert_expected "${DIR}/.env" "${DIR}/.env.expected"; then
+  exit 1
+fi
+
 if ! grep -q 'SECRET_DATA="password_env_secret"' "${DIR}/.env.dec"; then
   echo "${0} error: decrypted SECRET_DATA did not match original value"
   exit 1

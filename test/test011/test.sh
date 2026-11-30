@@ -22,6 +22,12 @@ if [[ "${STATUS_ENC}" -ne 0 ]]; then
   exit 1
 fi
 
+# encryption is deterministic - whole encrypted file must match the snapshot exactly
+source "${ROOT}/test/assert_expected.sh"
+if ! assert_expected "${DIR}/.env" "${DIR}/.env.expected"; then
+  exit 1
+fi
+
 # no part of any secret can stay in plaintext
 for PLAIN in 'pa$$word' 'inline comment' 'ab"c' 'exported secret' 'spaced' 'BEGIN PRIVATE KEY' 'MIGHAgEAMBMGByqGSM49AgEG' 'END PRIVATE KEY'; do
   if grep -qF "${PLAIN}" "${DIR}/.env"; then

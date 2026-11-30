@@ -2,10 +2,10 @@ use aes_gcm::{
     aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Key, Nonce,
 };
+use aes_gcm_siv::{Aes256GcmSiv, Nonce as SivNonce};
 use argon2::Argon2;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
-use rand::RngCore;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::{
@@ -25,8 +25,17 @@ use zeroize::Zeroizing;
 /// v1: Argon2id + salt, no associated data. Decrypt only.
 const FORMAT_VERSION_ARGON2ID: u8 = 0x01;
 /// v2: Argon2id + salt, variable name bound as AES-GCM associated data,
-/// plaintext is the verbatim right-hand side of the assignment. Used for all new encryption.
+/// plaintext is the verbatim right-hand side of the assignment. Decrypt only.
 const FORMAT_VERSION_ARGON2ID_AAD: u8 = 0x02;
+/// v3: deterministic. Argon2id with salt derived from variable name + AES-256-GCM-SIV
+/// with fixed nonce, variable name bound as associated data. Same password + same variable
+/// name + same value always gives the same output. Used for all new encryption.
+const FORMAT_VERSION_SIV: u8 = 0x03;
+/// Domain separation prefix for deterministic salt of v3.
+const SIV_SALT_DOMAIN: &[u8] = b"securenv:v3:salt:";
+/// Fixed nonce of v3. Safe only with AES-GCM-SIV (nonce-misuse resistant, RFC 8452) -
+/// never use fixed nonce with plain AES-GCM.
+const SIV_NONCE: [u8; NONCE_LEN] = [0u8; NONCE_LEN];
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
 const TAG_LEN: usize = 16;
@@ -60,39 +69,67 @@ fn cipher_for(key: &[u8; 32]) -> Aes256Gcm {
     Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key))
 }
 
-/// Encrypt plaintext with AES-256-GCM using Argon2id key derivation.
-/// `aad` (variable name) is authenticated but not stored: decryption under a
-/// different variable name fails.
-/// Returns base64-encoded:
-/// [1 byte version = 0x02] || [16 bytes random salt] || [12 bytes random nonce] || [AES-GCM ciphertext + tag]
-fn encrypt_value(plaintext: &str, password: &str, aad: &[u8]) -> Result<String, String> {
+/// Deterministic 16-byte Argon2id salt of v3: SHA-256(domain || variable name).
+/// Not secret. Gives every variable name its own key, so nothing has to be stored
+/// in the payload and output stays the same between runs.
+fn deterministic_salt(aad: &[u8]) -> [u8; SALT_LEN] {
+    let mut hasher = Sha256::new();
+    hasher.update(SIV_SALT_DOMAIN);
+    hasher.update(aad);
+    let digest = hasher.finalize();
+
     let mut salt = [0u8; SALT_LEN];
-    rand::rngs::OsRng.fill_bytes(&mut salt);
+    salt.copy_from_slice(&digest[..SALT_LEN]);
+    salt
+}
 
-    let key_bytes = derive_key_argon2id(password, &salt)?;
-    let cipher = cipher_for(&key_bytes);
+// Build AES-256-GCM-SIV cipher from 32-byte key.
+fn siv_cipher_for(key: &[u8; 32]) -> Result<Aes256GcmSiv, String> {
+    Aes256GcmSiv::new_from_slice(key).map_err(|_| "invalid AES-GCM-SIV key length".to_string())
+}
 
-    let mut nonce_bytes = [0u8; NONCE_LEN];
-    rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+/// Encrypt plaintext deterministically with AES-256-GCM-SIV using Argon2id key derivation.
+/// No randomness: output changes only when password, variable name or plaintext changes.
+/// `aad` (variable name) is authenticated but not stored: decryption under a
+/// different variable name fails (different key and different associated data).
+/// Returns base64-encoded:
+/// [1 byte version = 0x03] || [AES-GCM-SIV ciphertext + tag]
+fn encrypt_value(plaintext: &str, password: &str, aad: &[u8]) -> Result<String, String> {
+    let key_bytes = derive_key_argon2id(password, &deterministic_salt(aad))?;
 
-    let ciphertext = cipher
+    let ciphertext = siv_cipher_for(&key_bytes)?
         .encrypt(
-            nonce,
+            SivNonce::from_slice(&SIV_NONCE),
             Payload {
                 msg: plaintext.as_bytes(),
                 aad,
             },
         )
-        .map_err(|_| "AES-GCM encryption failed".to_string())?;
+        .map_err(|_| "AES-GCM-SIV encryption failed".to_string())?;
 
-    let mut combined = Vec::with_capacity(1 + SALT_LEN + NONCE_LEN + ciphertext.len());
-    combined.push(FORMAT_VERSION_ARGON2ID_AAD);
-    combined.extend_from_slice(&salt);
-    combined.extend_from_slice(&nonce_bytes);
+    let mut combined = Vec::with_capacity(1 + ciphertext.len());
+    combined.push(FORMAT_VERSION_SIV);
     combined.extend_from_slice(&ciphertext);
 
     Ok(BASE64.encode(&combined))
+}
+
+// AES-256-GCM-SIV decrypt (v3), None when authentication fails. Plaintext buffer zeroized on drop.
+fn aes_gcm_siv_decrypt(
+    key: &[u8; 32],
+    ciphertext: &[u8],
+    aad: &[u8],
+) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+    Ok(siv_cipher_for(key)?
+        .decrypt(
+            SivNonce::from_slice(&SIV_NONCE),
+            Payload {
+                msg: ciphertext,
+                aad,
+            },
+        )
+        .ok()
+        .map(Zeroizing::new))
 }
 
 // AES-256-GCM decrypt, None when authentication fails. Plaintext buffer zeroized on drop.
@@ -115,13 +152,13 @@ fn aes_gcm_decrypt(
 }
 
 /// Decrypt a base64-encoded payload with AES-256-GCM.
-/// Supports version 0x02 (Argon2id + salt + associated data), version 0x01 (Argon2id + salt)
-/// and legacy v0 (raw nonce || ciphertext via SHA-256).
+/// Supports version 0x03 (deterministic AES-GCM-SIV), version 0x02 (Argon2id + salt +
+/// associated data), version 0x01 (Argon2id + salt) and legacy v0 (raw nonce || ciphertext via SHA-256).
 ///
-/// Legacy v0 has no version byte, so its random nonce can start with 0x01 / 0x02.
+/// Legacy v0 has no version byte, so its random nonce can start with 0x01 / 0x02 / 0x03.
 /// That is why legacy is always tried as a fallback when versioned attempt fails.
 ///
-/// Returns (plaintext, verbatim). `verbatim` is true for 0x02 payloads where plaintext
+/// Returns (plaintext, verbatim). `verbatim` is true for 0x02 / 0x03 payloads where plaintext
 /// is the exact right-hand side of the assignment (quotes included). For older payloads
 /// plaintext is the unquoted value.
 fn decrypt_value(encoded: &str, password: &str, aad: &[u8]) -> Result<(String, bool), String> {
@@ -135,7 +172,15 @@ fn decrypt_value(encoded: &str, password: &str, aad: &[u8]) -> Result<(String, b
     let is_v2 = version == Some(FORMAT_VERSION_ARGON2ID_AAD);
     let is_v1 = version == Some(FORMAT_VERSION_ARGON2ID);
 
+    let is_v3 = version == Some(FORMAT_VERSION_SIV);
+
     let mut plaintext: Option<(Zeroizing<Vec<u8>>, bool)> = None;
+
+    // v3: [version] || [ciphertext + tag], salt derived from variable name, fixed nonce
+    if is_v3 && combined.len() >= 1 + TAG_LEN {
+        let key_bytes = derive_key_argon2id(password, &deterministic_salt(aad))?;
+        plaintext = aes_gcm_siv_decrypt(&key_bytes, &combined[1..], aad)?.map(|bytes| (bytes, true));
+    }
 
     if (is_v1 || is_v2) && combined.len() >= HEADER_LEN + TAG_LEN {
         let key_bytes = derive_key_argon2id(password, &combined[1..1 + SALT_LEN])?;
@@ -564,7 +609,7 @@ fn process_file(
                                 if verbatim {
                                     format!("{lhs}{plain}{cr}")
                                 } else {
-                                    // payloads older than v2 hold unquoted value
+                                    // payloads older than v2 hold unquoted value (v2 and v3 are verbatim)
                                     format!("{lhs}\"{plain}\"{cr}")
                                 }
                             }

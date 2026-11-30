@@ -1,6 +1,6 @@
 # securenv
 
-Compact CLI tool to selectively encrypt and decrypt `.env` values using **AES-256-GCM** with **Argon2id** password-based key derivation (with per-value random salts and versioned payloads) while preserving file comments, whitespace, and formatting.
+Compact CLI tool to selectively encrypt and decrypt `.env` values using **AES-256-GCM-SIV** with **Argon2id** password-based key derivation (deterministic: the same password + variable name + value always gives the same encrypted string, versioned payloads) while preserving file comments, whitespace, and formatting.
 
 ## Installation
 
@@ -32,6 +32,45 @@ docker run --rm \
   gcr.io/distroless/cc-debian13:latest \
   --help
 
+```
+
+## Dockerfile
+
+Download the binary in a throwaway stage and copy only the binary into the final image:
+
+```dockerfile
+FROM debian:13-slim AS securenv
+
+# set automatically by docker buildx / BuildKit (amd64 | arm64)
+ARG TARGETARCH
+ARG SECURENV_VERSION=v1.2.0
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends curl ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
+RUN case "${TARGETARCH}" in \
+      arm64) SECURENV_ARCH="arm64" ;; \
+      amd64) SECURENV_ARCH="x64" ;; \
+      *) echo "unsupported TARGETARCH=>${TARGETARCH}<"; exit 1 ;; \
+    esac \
+  && curl -fL -o /securenv \
+      "https://github.com/stopsopa/securenv/releases/download/${SECURENV_VERSION}/securenv-linux-${SECURENV_ARCH}" \
+  && chmod a+x /securenv
+
+# ---- final image ----
+FROM gcr.io/distroless/cc-debian13:latest
+
+COPY --from=securenv /securenv /usr/local/bin/securenv
+```
+
+- The linux binary is linked against glibc: use glibc based final image (debian, ubuntu, distroless `cc`). It will not run on plain alpine (musl).
+- Check exact asset names and SHA-256 checksums on the [GitHub Releases](https://github.com/stopsopa/securenv/releases) page.
+- Don't bake the password into the image (`ARG` / `ENV` end up in image history). Pass it at runtime and decrypt on container start:
+
+```sh
+docker run --rm -e MY_KEY="supersecretpassword" myimage \
+  securenv decrypt /app/.env --password-env MY_KEY --stdout
 ```
 
 ## Usage
@@ -85,6 +124,7 @@ multi-line quoted values are encrypted as a whole
 
 - A quoted value that is never closed is an error (nothing is written).
 - Each encrypted value is bound to its variable name: moving encrypted value under a different variable name makes decrypt fail. To rename a variable decrypt first, rename, encrypt again.
+- Encryption is deterministic: encrypted value changes only when password, variable name or value changes (clean git diffs). Price: an observer can see *that* a value did not change between two versions of the file, and security rests fully on password strength — use a long random password.
 - The mask selects what gets encrypted. A variable not matching the mask stays in plaintext — check the output after adding new secrets.
 
 # example mask 
